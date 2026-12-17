@@ -41,6 +41,13 @@ DASHBOARD_FILTER_SETS = (
     [],
 )
 
+# Values of the vehicle record's "TelematicsPlatform" field whose telematics are run
+# by SiriusXM (2018-2020 Insight, Accord and other MY17-generation vehicles; the
+# HondaLink app's target method "SXM"). The app reads their dashboard with an
+# empty JSON body ({}) and sends their remote commands through the same CIG
+# endpoints as MY21 vehicles. See docs/my17-protocol.md.
+SXM_TELEMATICS_PLATFORMS = ("MY17",)
+
 CLIENT_ID = "HondaLinkAndroidApp0074"
 CLIENT_SECRET = "rETFrZcLyUycsSblksCP"
 DEVICE_DESCRIPTION = "Android"

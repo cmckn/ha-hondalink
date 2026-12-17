@@ -36,10 +36,18 @@ from .const import (
     IDENTITY_BASE,
     LEGACY_LOCK_COMMAND,
     LEGACY_UNLOCK_COMMAND,
+    SXM_TELEMATICS_PLATFORMS,
 )
 
 _DYNAMIC_BACKEND_ERROR_CODE = "0x01130009"
 _INVALID_SCOPE_ERROR_CODE = "0001-01-1150"
+# Gateway "invalid request" rejection. /CIG/dbd/latest returns it when the body
+# does not fit the vehicle's platform, e.g. an SXM (MY17) vehicle sent the CIG body.
+_INVALID_REQUEST_ERROR_CODE = "0001-01-1151"
+
+# Seconds to wait for the car to report an engine start or stop. Waking the car
+# over the cellular network can take well over a minute, especially in the cold.
+ENGINE_COMMAND_TIMEOUT = 150
 
 
 class HondaLinkError(Exception):
@@ -76,6 +84,17 @@ def _is_dynamic_backend_error(err: Exception) -> bool:
 def _is_invalid_scope_error(err: Exception) -> bool:
     text = str(err)
     return _INVALID_SCOPE_ERROR_CODE in text or "requested scope is invalid" in text.lower()
+
+
+def _is_invalid_request_error(err: Exception) -> bool:
+    return _INVALID_REQUEST_ERROR_CODE in str(err)
+
+
+def telematics_platform(vehicle_info: dict[str, Any] | None) -> str | None:
+    """Return the vehicle record's TelematicsPlatform value (e.g. "MY21"), if any."""
+    if not isinstance(vehicle_info, dict):
+        return None
+    return str(vehicle_info.get("TelematicsPlatform") or "").strip() or None
 
 
 def _redact_payload(value: Any) -> Any:
@@ -118,6 +137,7 @@ class HondaLinkAPI:
         session_id: str | None = None,
         lock_command: str = DEFAULT_LOCK_COMMAND,
         unlock_command: str = DEFAULT_UNLOCK_COMMAND,
+        telematics_platform: str | None = None,
     ) -> None:
         self.session = session
         self.email = email
@@ -135,6 +155,9 @@ class HondaLinkAPI:
         self.session_id = session_id or str(uuid.uuid4())
         self.lock_command = lock_command or DEFAULT_LOCK_COMMAND
         self.unlock_command = unlock_command or DEFAULT_UNLOCK_COMMAND
+        # SXM (MY17) vehicles take different dashboard and lock requests. Also
+        # set when the dashboard only answers the SXM request.
+        self.sxm = telematics_platform in SXM_TELEMATICS_PLATFORMS
 
     async def async_register_client(self) -> str:
         data = await self._request_identity(
@@ -219,14 +242,34 @@ class HondaLinkAPI:
         vin = vin or self.vin
         if not vin:
             raise HondaLinkError("VIN is required")
-        data = await self._request_api(
-            "POST",
-            f"/REST/NGT/CIG/dbd/latest/{vin}",
-            json_body={"fromDate": "", "toDate": ""},
-        )
+        if self.sxm:
+            data = await self._request_sxm_dashboard_latest(vin)
+        else:
+            try:
+                data = await self._request_api(
+                    "POST",
+                    f"/REST/NGT/CIG/dbd/latest/{vin}",
+                    json_body={"fromDate": "", "toDate": ""},
+                )
+            except HondaLinkError as err:
+                # The vehicle record may not name the platform (VIN entered by
+                # hand); an SXM vehicle rejects the CIG body this way.
+                if not _is_invalid_request_error(err):
+                    raise
+                data = await self._request_sxm_dashboard_latest(vin)
+                self.sxm = True
         if _lower_status(data.get("status")) != "success":
             raise HondaLinkError(f"Dashboard request failed: {_redact_payload(data)}")
         return data
+
+    async def _request_sxm_dashboard_latest(self, vin: str) -> dict[str, Any]:
+        # The app sends an empty CIGDashBoardPostRequest, which Gson writes as {}.
+        return await self._request_api(
+            "POST",
+            f"/REST/NGT/CIG/dbd/latest/{vin}",
+            json_body={},
+            bearer_token_header=True,
+        )
 
     async def async_request_dashboard_update(self, vin: str | None = None) -> HondaLinkCommandResult:
         vin = vin or self.vin
@@ -272,6 +315,7 @@ class HondaLinkAPI:
             "eng",
             "srt",
             {"device": self._vin(), "pin": self._pin(), "extend": bool(extend)},
+            timeout=ENGINE_COMMAND_TIMEOUT,
         )
 
     async def async_stop_engine(self) -> HondaLinkCommandResult:
@@ -279,22 +323,23 @@ class HondaLinkAPI:
             "eng",
             "sop",
             {"device": self._vin(), "pin": self._pin(), "extend": False},
+            timeout=ENGINE_COMMAND_TIMEOUT,
         )
 
     async def async_lock(self) -> HondaLinkCommandResult:
-        body = {"device": self._vin(), "pin": self._pin()}
-        if self.lock_command == DEFAULT_LOCK_COMMAND:
-            body["delay"] = {"unit": "Minutes", "value": 2}
+        def body(command: str) -> dict[str, Any]:
+            body = {"device": self._vin(), "pin": self._pin()}
+            # The app locks SXM (MY17) vehicles without a delay.
+            if command == DEFAULT_LOCK_COMMAND and not self.sxm:
+                body["delay"] = {"unit": "Minutes", "value": 2}
+            return body
+
         try:
-            return await self._async_cig_command("lk", self.lock_command, body)
+            return await self._async_cig_command("lk", self.lock_command, body(self.lock_command))
         except HondaLinkCommandError as err:
             if self.lock_command != LEGACY_LOCK_COMMAND or not _is_dynamic_backend_error(err):
                 raise
-        return await self._async_cig_command(
-            "lk",
-            DEFAULT_LOCK_COMMAND,
-            {"device": self._vin(), "pin": self._pin(), "delay": {"unit": "Minutes", "value": 2}},
-        )
+        return await self._async_cig_command("lk", DEFAULT_LOCK_COMMAND, body(DEFAULT_LOCK_COMMAND))
 
     async def async_unlock(self) -> HondaLinkCommandResult:
         try:
@@ -415,17 +460,18 @@ class HondaLinkAPI:
         *,
         json_body: dict[str, Any] | None = None,
         retry: bool = True,
+        bearer_token_header: bool = False,
     ) -> dict[str, Any]:
         await self.async_ensure_login()
         url = f"{API_BASE}{path}"
-        headers = self._api_headers()
+        headers = self._api_headers(bearer_token_header=bearer_token_header)
         data = await self._send(method, url, headers=headers, json_body=json_body)
 
         error_code = str((data.get("Header") or {}).get("ErrorCode") or "")
         if retry and error_code == "401":
             self.access_token = None
             await self.async_login()
-            headers = self._api_headers()
+            headers = self._api_headers(bearer_token_header=bearer_token_header)
             data = await self._send(method, url, headers=headers, json_body=json_body)
 
         return data
@@ -458,7 +504,7 @@ class HondaLinkAPI:
                 raise HondaLinkError(f"HondaLink request failed: HTTP {response.status} {_redact_payload(payload)}")
             return payload
 
-    def _api_headers(self) -> dict[str, str]:
+    def _api_headers(self, *, bearer_token_header: bool = False) -> dict[str, str]:
         headers = {
             "Authorization": f"Bearer {self.access_token}",
             "Accept": "application/json",
@@ -480,6 +526,9 @@ class HondaLinkAPI:
         if self.hidas_ident:
             headers["hondaHeaderType.userId"] = self.hidas_ident
             headers["hondaHeaderType.hidasId"] = self.hidas_ident
+        if bearer_token_header:
+            # The app's SXM dashboard client also sends the token in this header.
+            headers["bearerToken"] = self.access_token or ""
         return headers
 
     def _vin(self) -> str:

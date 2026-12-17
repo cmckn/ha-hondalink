@@ -23,6 +23,7 @@ This integration uses the HondaLink Android app API flow, observed while debuggi
 - Buttons for engine start, engine stop, horn, lights, stop horn/lights, and refresh
 - Device tracker from vehicle GPS data when returned by the HondaLink API
 - Configurable lock and unlock command codes for vehicles or markets that use alternate CIG command names
+- 2018-2020 SiriusXM-connected vehicles such as the Insight and Accord (`TelematicsPlatform` `MY17`): remote engine start and stop, lock, horn and lights, plus the sensors these vehicles report (see [MY17 vehicles](#my17-vehicles-2018-2020-insight-accord))
 
 ## Status
 
@@ -77,7 +78,7 @@ The integration currently follows this sequence:
 1. Register app client with HIDAS.
 2. Generate a HIDAS bearer token.
 3. Discover vehicles from `GET /REST/NGT/MyVehicle/1.0`.
-4. Poll latest vehicle state from `POST /REST/NGT/CIG/dbd/latest/{VIN}`.
+4. Poll latest vehicle state from `POST /REST/NGT/CIG/dbd/latest/{VIN}` with `{"fromDate": "", "toDate": ""}` (MY17 vehicles: an empty body, `{}`).
 5. Send remote CIG commands through `POST /REST/NGT/CIG/{engine}/async/{command}`.
 6. Poll command results from `GET /REST/NGT/CIG/{engine}/results/{request_id}`.
 
@@ -93,6 +94,21 @@ client_reg_key=<client_reg_key>
 ```
 
 Earlier app-debugging notes may mention `email` and `device_description`, but those fields are not the confirmed working request shape for the live endpoint.
+
+## MY17 vehicles (2018-2020 Insight, Accord)
+
+Vehicles reporting `TelematicsPlatform` `MY17` have telematics run by SiriusXM (the HondaLink app's "SXM" vehicles). Confirmed on a 2019 Insight. The HondaLink app reads their dashboard from the same endpoint as other vehicles, but with an empty JSON body (`{}`); the usual body gets HTTP 400 `0001-01-1151`. If the vehicle record doesn't name the platform (for example, the VIN was entered by hand), the integration tries the empty body after that error. Remote commands use the same CIG endpoints as MY21 vehicles. See `docs/my17-protocol.md`.
+
+For these vehicles the integration creates:
+
+- Buttons: Start engine, Stop engine, Horn, Lights, Stop horn/lights, and Refresh (re-reads Honda's latest copy of the dashboard; the car uploads new data on its own, typically after a drive)
+- A lock entity (lock and unlock)
+- Sensors for whatever the car reports: on a 2019 Insight, fuel level, range, odometer, oil life and last update
+- A warning lamp binary sensor
+
+Door, window, tire pressure, location and engine status are not in these vehicles' dashboard, so those entities are not created. Remote engine start needs an active HondaLink Remote subscription. To pre-heat the car on winter mornings, press the Start engine button from an automation (`button.press`); the car uses its last climate settings.
+
+Engine start and stop (for all vehicles) wait up to 150 seconds for the car to confirm, since waking it over the cellular network can take a while.
 
 ## Options
 
@@ -137,7 +153,7 @@ Enter the VIN manually in the setup form. The integration will still try to fetc
 
 ## Known Limitations
 
-- Tested against a MY21 telematics HondaLink flow.
+- Tested against a MY21 telematics HondaLink flow, and a 2019 Insight (MY17) for the dashboard.
 - EV fields are exposed only when the Honda dashboard payload returns actual values.
 - Lock and unlock command behavior may vary by vehicle, subscription, market, or Honda API changes.
 - HondaLink is a private cloud API; reliability depends on Honda's service and endpoint compatibility.

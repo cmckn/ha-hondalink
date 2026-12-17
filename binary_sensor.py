@@ -16,6 +16,9 @@ from .util import any_light_on, any_open_state, get_path, status_body
 @dataclass(frozen=True, kw_only=True)
 class HondaLinkBinarySensorDescription(BinarySensorEntityDescription):
     value_fn: Callable[[dict[str, Any]], bool | None]
+    # SXM (MY17) vehicles: create the entity only if this holds for the first
+    # snapshot. Defaults to "value_fn returns a value".
+    exists_fn: Callable[[dict[str, Any]], bool] | None = None
 
 
 DOOR_KEYS = ["firstRowDriver", "firstRowPassenger", "secondRowDriver", "secondRowPassenger"]
@@ -57,6 +60,7 @@ BINARY_SENSORS: tuple[HondaLinkBinarySensorDescription, ...] = (
         key="warning_lamp_on",
         translation_key="warning_lamp_on",
         device_class=BinarySensorDeviceClass.PROBLEM,
+        exists_fn=lambda body: get_path(body, "warningLamps") is not None,
         value_fn=lambda body: any(
             str(message.get("condition", "")).upper() == "ON"
             for group in get_path(body, "warningLamps.data", []) or []
@@ -68,6 +72,7 @@ BINARY_SENSORS: tuple[HondaLinkBinarySensorDescription, ...] = (
     HondaLinkBinarySensorDescription(
         key="remote_engine_running",
         translation_key="remote_engine_running",
+        exists_fn=lambda body: get_path(body, "remoteEngineStart") is not None,
         value_fn=lambda body: str(get_path(body, "remoteEngineStart.vehicleStartEvent.resStatus", "")).upper() == "ON",
     ),
 )
@@ -75,7 +80,18 @@ BINARY_SENSORS: tuple[HondaLinkBinarySensorDescription, ...] = (
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback) -> None:
     coordinator = hass.data[DOMAIN][entry.entry_id][DATA_COORDINATOR]
-    async_add_entities(HondaLinkBinarySensor(coordinator, entry, description) for description in BINARY_SENSORS)
+    descriptions = BINARY_SENSORS
+    if coordinator.sxm:
+        # SXM (MY17) vehicles: only what the dashboard reports (warning lamps).
+        body = status_body(coordinator.data or {})
+        descriptions = tuple(description for description in BINARY_SENSORS if _reported(description, body))
+    async_add_entities(HondaLinkBinarySensor(coordinator, entry, description) for description in descriptions)
+
+
+def _reported(description: HondaLinkBinarySensorDescription, body: dict[str, Any]) -> bool:
+    if description.exists_fn is not None:
+        return description.exists_fn(body)
+    return description.value_fn(body) is not None
 
 
 class HondaLinkBinarySensor(HondaLinkEntity, BinarySensorEntity):

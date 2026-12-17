@@ -131,7 +131,13 @@ SENSORS: tuple[HondaLinkSensorDescription, ...] = (
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback) -> None:
     coordinator = hass.data[DOMAIN][entry.entry_id][DATA_COORDINATOR]
-    async_add_entities(HondaLinkSensor(coordinator, entry, description) for description in SENSORS)
+    descriptions = SENSORS
+    if coordinator.sxm:
+        # SXM (MY17) vehicles report only a few values (fuel, range, odometer,
+        # oil life); skip the ones they never send.
+        body = status_body(coordinator.data or {})
+        descriptions = tuple(description for description in SENSORS if description.value_fn(body) is not None)
+    async_add_entities(HondaLinkSensor(coordinator, entry, description) for description in descriptions)
 
 
 class HondaLinkSensor(HondaLinkEntity, SensorEntity):

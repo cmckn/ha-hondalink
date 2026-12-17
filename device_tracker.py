@@ -13,6 +13,10 @@ from .util import dms_to_decimal, get_path, status_body, to_float
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback) -> None:
     coordinator = hass.data[DOMAIN][entry.entry_id][DATA_COORDINATOR]
+    if coordinator.sxm:
+        # SXM (MY17) dashboards carry no position; the app finds these cars with
+        # a separate vehicle-locator request, which is not implemented.
+        return
     async_add_entities([HondaLinkDeviceTracker(coordinator, entry)])
 
 

@@ -33,7 +33,17 @@ class HondaLinkDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         except HondaLinkError as err:
             raise UpdateFailed(str(err)) from err
 
+    @property
+    def sxm(self) -> bool:
+        """True for SXM (MY17) vehicles."""
+        return self.api.sxm
+
     async def async_force_refresh(self) -> None:
+        if self.sxm:
+            # The app only reads the latest dashboard for SXM vehicles; they don't
+            # take the live refresh request. The car uploads new data on its own.
+            await self.async_refresh()
+            return
         try:
             await self.api.async_request_dashboard_update(self.vin)
         except HondaLinkCommandError as err:

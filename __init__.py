@@ -9,7 +9,7 @@ from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_create_clientsession
 
-from .api import HondaLinkAPI
+from .api import HondaLinkAPI, telematics_platform
 from .const import (
     CONF_ACCESS_TOKEN,
     CONF_CLIENT_REG_KEY,
@@ -25,6 +25,7 @@ from .const import (
     CONF_REFRESH_TOKEN,
     CONF_SESSION_ID,
     CONF_UNLOCK_COMMAND,
+    CONF_VEHICLE_INFO,
     CONF_VIN,
     DATA_API,
     DATA_COORDINATOR,
@@ -75,6 +76,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         session_id=data[CONF_SESSION_ID],
         lock_command=entry.options.get(CONF_LOCK_COMMAND, DEFAULT_LOCK_COMMAND),
         unlock_command=entry.options.get(CONF_UNLOCK_COMMAND, DEFAULT_UNLOCK_COMMAND),
+        telematics_platform=telematics_platform(data.get(CONF_VEHICLE_INFO)),
     )
     await api.async_ensure_login()
 
